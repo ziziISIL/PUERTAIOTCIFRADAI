@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Puerta IoT cifrada · ESP32</title>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+
+<style>
+:root {
+  --bg: #0b1020; --panel: #111833; --panel2: #0e1530; --borde: #1f2a4d;
+  --texto: #e6ebff; --suave: #8a96c4;
+  --cyan: #22d3ee; --azul: #3b82f6; --morado: #a78bfa; --verde: #34d399;
+  --rojo: #f87171; --ambar: #fbbf24;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; color: var(--texto);
+  font-family: "Segoe UI", system-ui, Arial, sans-serif;
+  background:
+    radial-gradient(900px 500px at 10% -10%, #1b2a6b55, transparent),
+    radial-gradient(800px 500px at 110% 10%, #5b21b644, transparent),
+    var(--bg);
+}
+header { text-align: center; padding: 28px 16px 8px; }
+header h1 {
+  margin: 0; font-size: 28px; letter-spacing: .5px;
+  background: linear-gradient(90deg, var(--cyan), var(--morado));
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+header p { margin: 6px 0 0; color: var(--suave); font-size: 14px; }
+
+.container { max-width: 980px; margin: 0 auto; padding: 16px; display: grid; gap: 18px; }
+.card {
+  background: linear-gradient(180deg, var(--panel), var(--panel2));
+  border: 1px solid var(--borde); border-radius: 18px; padding: 22px;
+  box-shadow: 0 10px 30px #0006;
+}
+.card h3 { margin: 0 0 12px; font-size: 15px; color: var(--cyan); letter-spacing: .6px; text-transform: uppercase; }
+
+/* ---------- conexión ---------- */
+.connection {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  padding: 12px; border-radius: 12px; font-weight: 700; font-size: 14px;
+  background: #3b1218; color: #fecaca; border: 1px solid #7f1d1d;
+}
+.connection::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--rojo); }
+.connection.online { background: #052e22; color: #a7f3d0; border-color: #065f46; }
+.connection.online::before { background: var(--verde); animation: pulso 1.6s infinite; }
+@keyframes pulso { 0%,100% { box-shadow: 0 0 0 0 #34d39966; } 50% { box-shadow: 0 0 0 7px #34d39900; } }
+
+/* ---------- escena de la puerta ---------- */
+.escena-wrap { display: grid; grid-template-columns: 1.2fr 1fr; gap: 20px; align-items: center; }
+.escena { perspective: 1000px; height: 330px; display: grid; place-items: end center; padding-bottom: 14px; position: relative; }
+.suelo {
+  position: absolute; bottom: 8px; width: 78%; height: 14px; border-radius: 50%;
+  background: radial-gradient(#000a, transparent 70%);
+}
+.marco {
+  position: relative; width: 190px; height: 280px;
+  border: 10px solid #3a4468; border-bottom: none; border-radius: 10px 10px 0 0;
+  background: #05070f; transform-style: preserve-3d;
+  box-shadow: 0 0 0 2px #0006, inset 0 0 30px #000;
+}
+.interior {
+  position: absolute; inset: 0; transition: background .9s, box-shadow .9s;
+  background: #05070f;
+}
+.escena[data-estado="abierta"] .interior {
+  background: radial-gradient(circle at 30% 50%, #bbf7d0, #34d399 40%, #065f46 100%);
+  box-shadow: inset 0 0 60px #34d399aa;
+}
+.escena[data-estado="media"] .interior {
+  background: linear-gradient(90deg, #fde68a55, #05070f 70%);
+}
+.hoja {
+  position: absolute; inset: 0; transform-origin: left center;
+  transform: rotateY(calc(var(--ang, 0) * -0.62deg));
+  transition: transform 1.1s cubic-bezier(.22,.85,.25,1);
+  background: linear-gradient(135deg, #2a3560, #1a2244);
+  border: 2px solid #4a5688; border-radius: 4px;
+  box-shadow: inset 0 0 0 10px #ffffff08, inset 0 0 40px #0007;
+}
+.hoja::before, .hoja::after {
+  content: ""; position: absolute; left: 18%; width: 64%; height: 34%;
+  border: 2px solid #ffffff14; border-radius: 4px;
+}
+.hoja::before { top: 8%; } .hoja::after { bottom: 8%; }
+.pomo {
+  position: absolute; right: 12px; top: 52%; width: 14px; height: 14px; border-radius: 50%;
+  background: radial-gradient(circle at 30% 30%, #fff, var(--ambar));
+  box-shadow: 0 0 8px var(--ambar);
+}
+.cadena {
+  position: absolute; left: 4px; top: 49%; width: 36px; height: 10px;
+  background: repeating-linear-gradient(90deg, #cbd5e1 0 6px, #64748b 6px 9px);
+  border-radius: 5px; opacity: 0; transform: translateX(-4px);
+  transition: opacity .5s; z-index: 5;
+}
+.escena[data-estado="media"] .cadena { opacity: 1; }
+.led {
+  position: absolute; top: -28px; left: 50%; transform: translateX(-50%);
+  width: 16px; height: 16px; border-radius: 50%; background: #475569;
+  transition: background .5s, box-shadow .5s;
+}
+.escena[data-estado="abierta"] .led { background: var(--verde); box-shadow: 0 0 14px var(--verde); }
+.escena[data-estado="cerrada"] .led { background: var(--rojo); box-shadow: 0 0 14px var(--rojo); }
+.escena[data-estado="media"] .led { background: var(--ambar); box-shadow: 0 0 14px var(--ambar); }
+
+/* ---------- estado ---------- */
+.estado { text-align: center; }
+.estado .etq { color: var(--suave); font-size: 13px; margin: 0; }
+.estado h2 { margin: 6px 0 4px; font-size: 18px; color: var(--texto); min-height: 46px; }
+.angulo { font-size: 64px; font-weight: 800; line-height: 1;
+  background: linear-gradient(90deg, var(--cyan), var(--azul));
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
+.cuenta {
+  margin-top: 10px; min-height: 28px; font-size: 14px; color: var(--ambar); font-weight: 700;
+}
+
+/* ---------- botones puerta ---------- */
+.puertas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.btn-puerta {
+  position: relative; border: 1px solid var(--borde); border-radius: 16px;
+  padding: 16px 10px 14px; background: #0c1330; color: var(--texto);
+  font-weight: 700; font-size: 14px; cursor: pointer; text-align: center;
+  transition: transform .2s, border-color .2s, box-shadow .2s;
+}
+.btn-puerta small { display: block; color: var(--suave); font-weight: 500; margin-top: 2px; }
+.btn-puerta:hover:not(:disabled) { transform: translateY(-3px); }
+.btn-puerta:disabled { opacity: .4; cursor: not-allowed; }
+.btn-puerta.activo { box-shadow: 0 0 0 2px var(--c), 0 0 24px -4px var(--c); border-color: var(--c); }
+.b0 { --c: var(--rojo); --a: 0deg; } .b90 { --c: var(--ambar); --a: -48deg; } .b180 { --c: var(--verde); --a: -105deg; }
+
+.mini { perspective: 300px; width: 52px; height: 74px; margin: 0 auto 10px; }
+.mini .mk {
+  position: relative; width: 100%; height: 100%; border: 4px solid #3a4468; border-bottom: none;
+  border-radius: 6px 6px 0 0; background: #05070f;
+}
+.mini .mh {
+  position: absolute; inset: 0; transform-origin: left center;
+  background: linear-gradient(135deg, var(--c), #1a2244 140%);
+  border-radius: 2px; transition: transform .6s cubic-bezier(.22,.85,.25,1);
+}
+.mini .mh::after { content: ""; position: absolute; right: 5px; top: 50%; width: 5px; height: 5px; border-radius: 50%; background: #fff; }
+.btn-puerta:hover:not(:disabled) .mh, .btn-puerta.activo .mh { transform: rotateY(var(--a)); }
+.btn-puerta .mcad { position: absolute; left: 0; top: 48%; width: 16px; height: 4px; background: #cbd5e1; opacity: 0; transition: opacity .3s; }
+.b90:hover:not(:disabled) .mcad, .b90.activo .mcad { opacity: 1; }
+
+/* ---------- modo visita / selector cifrado ---------- */
+.fila { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
+.switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; color: var(--texto); }
+.switch input { display: none; }
+.switch .pista { width: 44px; height: 24px; border-radius: 999px; background: #28325c; position: relative; transition: .25s; }
+.switch .pista::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: .25s; }
+.switch input:checked + .pista { background: var(--ambar); }
+.switch input:checked + .pista::after { transform: translateX(20px); }
+
+.modos { display: inline-flex; background: #0a1028; border: 1px solid var(--borde); border-radius: 999px; padding: 4px; }
+.modos button {
+  border: none; background: transparent; color: var(--suave); padding: 9px 16px;
+  border-radius: 999px; font-weight: 700; font-size: 13px; cursor: pointer; transition: .2s;
+}
+.modos button.on { background: linear-gradient(90deg, var(--azul), var(--morado)); color: #fff; }
+.nota { color: var(--suave); font-size: 13px; margin: 10px 0 0; line-height: 1.5; }
+
+/* ---------- inspector ---------- */
+.paquete { display: flex; flex-wrap: wrap; gap: 8px; font-family: Consolas, monospace; font-size: 12px; margin-top: 6px; }
+.pieza { padding: 8px 10px; border-radius: 10px; border: 1px solid; word-break: break-all; max-width: 100%; }
+.pieza b { display: block; font-family: "Segoe UI", sans-serif; font-size: 11px; margin-bottom: 3px; letter-spacing: .5px; text-transform: uppercase; }
+.p-iv  { color: #67e8f9; border-color: #155e75; background: #0891b222; }
+.p-ct  { color: #c4b5fd; border-color: #5b21b6; background: #7c3aed22; }
+.p-tag { color: #86efac; border-color: #166534; background: #16a34a22; }
+.p-modo { color: var(--ambar); font-weight: 700; margin-bottom: 4px; font-size: 13px; }
+
+/* ---------- log ---------- */
+.log {
+  background: #060a1a; color: #86efac; padding: 14px; border-radius: 12px;
+  height: 190px; overflow-y: auto; font-size: 12.5px; font-family: Consolas, monospace;
+  overflow-wrap: anywhere; border: 1px solid var(--borde);
+}
+.log .err { color: var(--rojo); } .log .tx { color: var(--cyan); } .log .info { color: var(--suave); }
+
+footer { text-align: center; color: var(--suave); padding: 6px 0 26px; font-size: 13px; }
+
+@media (max-width: 760px) {
+  .escena-wrap { grid-template-columns: 1fr; }
+  .puertas { gap: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+
+<body>
+<header>
+  <h1>PUERTA IoT CIFRADA</h1>
+  <p>ESP32 + Wokwi + HiveMQ · AES-256-GCM / AES-256-CBC + HMAC</p>
+</header>
+
+<div class="container">
+
+  <div class="card">
+    <div id="connection" class="connection">DESCONECTADO DE HIVEMQ</div>
+  </div>
+
+  <div class="card">
+    <h3>Estado de la puerta</h3>
+    <div class="escena-wrap">
+      <div class="escena" id="escena" data-estado="desconocido" style="--ang:0">
+        <div class="suelo"></div>
+        <div class="marco">
+          <div class="led"></div>
+          <div class="interior"></div>
+          <div class="hoja" id="hoja">
+            <div class="pomo"></div>
+          </div>
+          <div class="cadena"></div>
+        </div>
+      </div>
+
+      <div class="estado">
+        <p class="etq">Posición confirmada por el ESP32</p>
+        <h2 id="status">ESPERANDO CONEXIÓN...</h2>
+        <div class="angulo"><span id="angle">--</span>°</div>
+        <div class="cuenta" id="cuenta"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Control</h3>
+    <div class="puertas">
+      <button class="btn-puerta b0" id="b0" onclick="moverServo(0)" disabled>
+        <div class="mini"><div class="mk"><div class="mh"></div></div></div>
+        CERRAR<small>0°</small>
+      </button>
+      <button class="btn-puerta b90" id="b90" onclick="moverServo(90)" disabled>
+        <div class="mini"><div class="mk"><div class="mh"></div><div class="mcad"></div></div></div>
+        MODO VISITA<small>90° · entreabierta</small>
+      </button>
+      <button class="btn-puerta b180" id="b180" onclick="moverServo(180)" disabled>
+        <div class="mini"><div class="mk"><div class="mh"></div></div></div>
+        ABRIR<small>180°</small>
+      </button>
+    </div>
+
+    <div class="fila" style="margin-top:18px">
+      <label class="switch">
+        <input type="checkbox" id="autoCierre" checked>
+        <span class="pista"></span>
+        Cierre automático a los 10 s en modo visita
+      </label>
+      <div class="modos" id="modos">
+        <button class="on" data-modo="gcm">AES-256-GCM</button>
+        <button data-modo="cbc">AES-256-CBC + HMAC</button>
+      </div>
+    </div>
+    <p class="nota" id="notaModo"></p>
+  </div>
+
+  <div class="card">
+    <h3>Inspector del último paquete</h3>
+    <div id="inspector" class="nota">Aún no hay paquetes. Envía un comando.</div>
+  </div>
+
+  <div class="card">
+    <h3>Mensajes MQTT</h3>
+    <div id="log" class="log">Esperando conexión...</div>
+  </div>
+
+  <footer>Sistema IoT · ESP32 y HiveMQ · comandos autenticados y cifrados</footer>
+</div>
+
+<script>
+// ==========================================
+// CONFIGURACIÓN
+// ==========================================
+const broker = "wss://broker.hivemq.com:8884/mqtt";
+const topicControl = "esp32/servo/control";
+const topicEstado  = "esp32/servo/status";
+
+// Clave maestra AES-256 (igual que en el ESP32)
+const AES_KEY_HEX =
+  "00112233445566778899aabbccddeeff" +
+  "00112233445566778899aabbccddeeff";
+
+const PREFIJO = { gcm: "AESGCM:", cbc: "CBCHMAC:" };
+const NOTAS = {
+  gcm: "AES-GCM es un modo AEAD: cifra y autentica en una sola operación (IV de 12 bytes, etiqueta de 16).",
+  cbc: "AES-CBC solo da confidencialidad, así que se añade un HMAC-SHA256 sobre IV + texto cifrado (Encrypt-then-MAC) y se verifica antes de descifrar."
+};
+
+let modo = "gcm";
+let kGcm, kCbc, kMac;
+let temporizador = null;
+
+// ==========================================
+// UTILIDADES
+// ==========================================
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+function hexABytes(hex) {
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw new Error("La clave debe tener 64 caracteres hexadecimales");
+  const b = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) b[i] = parseInt(hex.substr(i * 2, 2), 16);
+  return b;
+}
+const aHex = b => Array.from(b).map(x => x.toString(16).padStart(2, "0")).join("");
+function aB64(bytes) { let s = ""; bytes.forEach(x => s += String.fromCharCode(x)); return btoa(s); }
+function deB64(str) { return Uint8Array.from(atob(str), c => c.charCodeAt(0)); }
+function unir(...partes) {
+  const out = new Uint8Array(partes.reduce((n, p) => n + p.length, 0));
+  let o = 0; partes.forEach(p => { out.set(p, o); o += p.length; });
+  return out;
+}
+
+// ==========================================
+// CLAVES
+// ==========================================
+async function prepararClaves() {
+  const raw = hexABytes(AES_KEY_HEX);
+  kGcm = await crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  kCbc = await crypto.subtle.importKey("raw", raw, { name: "AES-CBC" }, false, ["encrypt", "decrypt"]);
+
+  // clave MAC derivada: HMAC-SHA256(llaveMaestra, "mac-key")
+  const maestra = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const macRaw = await crypto.subtle.sign("HMAC", maestra, enc.encode("mac-key"));
+  kMac = await crypto.subtle.importKey("raw", macRaw, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  registrar("Claves AES-256 y HMAC preparadas en el navegador", "info");
+}
+
+// ==========================================
+// CIFRAR / DESCIFRAR
+// ==========================================
+async function cifrar(texto, m) {
+  const datos = enc.encode(texto);
+  if (m === "gcm") {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, tagLength: 128 }, kGcm, datos));
+    return PREFIJO.gcm + aB64(unir(iv, ct));          // ct ya incluye la etiqueta
+  }
+  const iv = crypto.getRandomValues(new Uint8Array(16));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-CBC", iv }, kCbc, datos));
+  const base = unir(iv, ct);
+  const tag = new Uint8Array(await crypto.subtle.sign("HMAC", kMac, base));
+  return PREFIJO.cbc + aB64(unir(base, tag));
+}
+
+async function descifrar(mensaje) {
+  if (mensaje.startsWith(PREFIJO.gcm)) {
+    const p = deB64(mensaje.substring(PREFIJO.gcm.length));
+    if (p.length < 29) throw new Error("Paquete AES-GCM incompleto");
+    const plano = await crypto.subtle.decrypt({ name: "AES-GCM", iv: p.slice(0, 12), tagLength: 128 }, kGcm, p.slice(12));
+    return dec.decode(plano);
+  }
+  if (mensaje.startsWith(PREFIJO.cbc)) {
+    const p = deB64(mensaje.substring(PREFIJO.cbc.length));
+    if (p.length < 64) throw new Error("Paquete CBC+HMAC incompleto");
+    const base = p.slice(0, p.length - 32), tag = p.slice(p.length - 32);
+    const ok = await crypto.subtle.verify("HMAC", kMac, tag, base);   // tiempo constante
+    if (!ok) throw new Error("Etiqueta HMAC inválida: mensaje alterado");
+    const plano = await crypto.subtle.decrypt({ name: "AES-CBC", iv: p.slice(0, 16) }, kCbc, p.slice(16, p.length - 32));
+    return dec.decode(plano);
+  }
+  throw new Error("Formato no reconocido (ni AESGCM: ni CBCHMAC:)");
+}
+
+// ==========================================
+// INTERFAZ
+// ==========================================
+const connection = document.getElementById("connection");
+const statusServo = document.getElementById("status");
+const angle = document.getElementById("angle");
+const log = document.getElementById("log");
+const escena = document.getElementById("escena");
+const cuentaEl = document.getElementById("cuenta");
+const botones = document.querySelectorAll(".btn-puerta");
+
+function registrar(msg, clase = "") {
+  const d = document.createElement("div");
+  if (clase) d.className = clase;
+  d.textContent = "[" + new Date().toLocaleTimeString() + "] " + msg;
+  log.appendChild(d);
+  log.scrollTop = log.scrollHeight;
+}
+
+function mostrarPaquete(etiqueta, mensaje) {
+  const cont = document.getElementById("inspector");
+  try {
+    const esGcm = mensaje.startsWith(PREFIJO.gcm);
+    const pref = esGcm ? PREFIJO.gcm : PREFIJO.cbc;
+    const p = deB64(mensaje.substring(pref.length));
+    const ivLen = esGcm ? 12 : 16, tagLen = esGcm ? 16 : 32;
+    const iv = p.slice(0, ivLen);
+    const ct = p.slice(ivLen, p.length - tagLen);
+    const tag = p.slice(p.length - tagLen);
+    cont.className = "";
+    cont.innerHTML =
+      '<div class="p-modo">' + etiqueta + " · " + (esGcm ? "AES-256-GCM" : "AES-256-CBC + HMAC-SHA256") +
+      " · " + p.length + " bytes</div>" +
+      '<div class="paquete">' +
+      '<div class="pieza p-iv"><b>IV (' + ivLen + " B)</b>" + aHex(iv) + "</div>" +
+      '<div class="pieza p-ct"><b>Texto cifrado (' + ct.length + " B)</b>" + aHex(ct) + "</div>" +
+      '<div class="pieza p-tag"><b>Etiqueta (' + tagLen + " B)</b>" + aHex(tag) + "</div>" +
+      "</div>";
+  } catch (e) { /* ignorar si no es un paquete válido */ }
+}
+
+function actualizarPuerta(grados) {
+  escena.style.setProperty("--ang", grados);
+  document.getElementById("hoja").style.setProperty("--ang", grados);
+  escena.dataset.estado = grados === 0 ? "cerrada" : grados === 90 ? "media" : "abierta";
+  angle.innerText = grados;
+  botones.forEach(b => b.classList.remove("activo"));
+  document.getElementById("b" + grados).classList.add("activo");
+}
+
+// ---- selector de modo ----
+document.querySelectorAll("#modos button").forEach(b => {
+  b.addEventListener("click", () => {
+    modo = b.dataset.modo;
+    document.querySelectorAll("#modos button").forEach(x => x.classList.toggle("on", x === b));
+    document.getElementById("notaModo").textContent = NOTAS[modo];
+    registrar("Modo de cifrado: " + (modo === "gcm" ? "AES-256-GCM" : "AES-256-CBC + HMAC-SHA256"), "info");
+  });
+});
+document.getElementById("notaModo").textContent = NOTAS[modo];
+
+// ---- modo visita: cuenta regresiva ----
+function cancelarVisita() {
+  if (temporizador) { clearInterval(temporizador); temporizador = null; }
+  cuentaEl.textContent = "";
+}
+function iniciarVisita() {
+  cancelarVisita();
+  if (!document.getElementById("autoCierre").checked) return;
+  let t = 10;
+  cuentaEl.textContent = "🔗 Cadena puesta · se cierra en " + t + " s";
+  temporizador = setInterval(() => {
+    t--;
+    if (t <= 0) {
+      cancelarVisita();
+      registrar("Fin del modo visita: cierre automático", "info");
+      moverServo(0);
+    } else {
+      cuentaEl.textContent = "🔗 Cadena puesta · se cierra en " + t + " s";
+    }
+  }, 1000);
+}
+
+// ==========================================
+// MQTT
+// ==========================================
+const client = mqtt.connect(broker, {
+  clientId: "WEB_PUERTA_" + Math.random().toString(16).substring(2, 10),
+  clean: true, connectTimeout: 10000, reconnectPeriod: 3000
+});
+
+client.on("connect", () => {
+  connection.innerText = "CONECTADO A HIVEMQ";
+  connection.className = "connection online";
+  botones.forEach(b => b.disabled = false);
+  registrar("Conectado al broker HiveMQ", "info");
+  client.subscribe(topicEstado, err => registrar(err ? "Error al suscribirse" : "Suscrito: " + topicEstado, err ? "err" : "info"));
+});
+
+async function moverServo(angulo) {
+  if (!client.connected) { registrar("No existe conexión con HiveMQ", "err"); return; }
+  if (![0, 90, 180].includes(angulo)) { registrar("Ángulo no permitido", "err"); return; }
+  if (angulo !== 90) cancelarVisita();
+
+  try {
+    const paquete = await cifrar(String(angulo), modo);
+    client.publish(topicControl, paquete, { qos: 0, retain: false }, err => {
+      if (err) { registrar("Error al enviar comando", "err"); return; }
+      registrar("Comando " + angulo + "° enviado (" + paquete.split(":")[0] + ")", "tx");
+      statusServo.innerText = "ESPERANDO RESPUESTA DEL ESP32...";
+      mostrarPaquete("Enviado", paquete);
+    });
+  } catch (e) { registrar("Error de cifrado: " + e.message, "err"); }
+}
+
+client.on("message", async (topic, message) => {
+  const crudo = message.toString();
+  if (!crudo.length) return;
+  try {
+    const r = await descifrar(crudo);
+    registrar("Respuesta descifrada: " + r);
+    mostrarPaquete("Recibido", crudo);
+
+    const m = r.match(/POSICION\s+(\d+)/);
+    if (m) {
+      const g = parseInt(m[1], 10);
+      actualizarPuerta(g);
+      statusServo.innerText = g === 0 ? "PUERTA CERRADA" : g === 90 ? "MODO VISITA · ENTREABIERTA" : "PUERTA ABIERTA";
+      if (g === 90) iniciarVisita(); else cancelarVisita();
+    } else if (r === "ESP32 CONECTADO") {
+      statusServo.innerText = "ESP32 CONECTADO";
+    } else if (r.includes("ERROR")) {
+      statusServo.innerText = r;
+      registrar(r, "err");
+    }
+  } catch (e) {
+    registrar("Payload rechazado (" + topic + "): " + e.message, "err");
+  }
+});
+
+client.on("error", e => registrar("Error MQTT: " + e.message, "err"));
+client.on("offline", () => {
+  connection.innerText = "DESCONECTADO DE HIVEMQ";
+  connection.className = "connection";
+  botones.forEach(b => b.disabled = true);
+  registrar("Conexión perdida", "err");
+});
+
+(async function iniciar() {
+  try {
+    if (!window.crypto || !crypto.subtle) throw new Error("Web Crypto no disponible. Use HTTPS o localhost.");
+    await prepararClaves();
+  } catch (e) {
+    registrar("No se pudo iniciar el cifrado: " + e.message, "err");
+    statusServo.innerText = "ERROR DE CONFIGURACIÓN";
+    botones.forEach(b => b.disabled = true);
+  }
+})();
+</script>
+</body>
+</html>
